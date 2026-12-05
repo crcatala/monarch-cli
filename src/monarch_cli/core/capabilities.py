@@ -32,7 +32,9 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from enum import Enum
+from pathlib import PurePath
+from typing import Any, get_args, get_origin
 
 import typer.main
 
@@ -381,26 +383,69 @@ COMMAND_CAPABILITIES: dict[str, CommandCapability] = {
 CAPABILITIES_COMMAND = "capabilities"
 
 
+#: Click type names (``param.type.name``) mapped to manifest type names.
+_CLICK_TYPE_NAMES: dict[str, str] = {
+    "text": "string",
+    "integer": "integer",
+    "int": "integer",
+    "float": "number",
+    "boolean": "boolean",
+    "bool": "boolean",
+    "path": "path",
+    "filename": "path",
+}
+
+
+def _choice_value(choice: Any) -> str:
+    """Render one choice as the string a user types on the command line."""
+    return str(choice.value) if isinstance(choice, Enum) else str(choice)
+
+
+def _annotation_type_name(annotation: Any) -> str:
+    """Map a Typer parameter annotation to a manifest type name.
+
+    Repeatable options are annotated ``list[T]``; their manifest type is the
+    element type ``T`` (repetition is reported separately as ``repeatable``).
+    """
+    if get_origin(annotation) is list:
+        args = get_args(annotation)
+        return _annotation_type_name(args[0]) if len(args) == 1 else "string"
+    if annotation is bool:
+        return "boolean"
+    if annotation is int:
+        return "integer"
+    if annotation is float:
+        return "number"
+    if isinstance(annotation, type) and issubclass(annotation, PurePath):
+        return "path"
+    return "string"
+
+
 def _param_type(param: Any) -> tuple[str, list[str]]:
     """Project a Typer/Click parameter type into a stable (type, choices) pair.
+
+    Typer (0.29+) parameters describe their type with ``type_descriptor``
+    (the resolved annotation and its choices) instead of a Click ``type``
+    object; plain Click parameters still carry ``type``.
 
     Never returns a framework type object; only plain strings leave this
     function so the manifest cannot expose framework-internal shapes.
     """
-    choices = list(getattr(param.type, "choices", []) or [])
+    descriptor = getattr(param, "type_descriptor", None)
+    if descriptor is not None:
+        choices = list(descriptor.choices or [])
+        if choices:
+            return "enum", [_choice_value(choice) for choice in choices]
+        if descriptor.is_path or descriptor.is_file:
+            return "path", []
+        return _annotation_type_name(descriptor.annotation), []
+
+    click_type = getattr(param, "type", None)
+    choices = list(getattr(click_type, "choices", []) or [])
     if choices:
-        return "enum", [str(choice) for choice in choices]
-    name = str(getattr(param.type, "name", "")).lower()
-    return {
-        "text": "string",
-        "integer": "integer",
-        "int": "integer",
-        "float": "number",
-        "boolean": "boolean",
-        "bool": "boolean",
-        "path": "path",
-        "filename": "path",
-    }.get(name, "string"), []
+        return "enum", [_choice_value(choice) for choice in choices]
+    name = str(getattr(click_type, "name", "")).lower()
+    return _CLICK_TYPE_NAMES.get(name, "string"), []
 
 
 def _project_param(param: Any) -> dict[str, Any]:
