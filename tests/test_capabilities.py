@@ -19,8 +19,9 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+from enum import StrEnum
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any, Literal
 from unittest.mock import patch
 
 import pytest
@@ -33,6 +34,8 @@ from monarch_cli.core.capabilities import (
     CAPABILITIES_TAXONOMY_VERSION,
     COMMAND_CAPABILITIES,
     CapabilitiesError,
+    _param_type,
+    _project_command,
     build_capabilities_manifest,
     render_capabilities_manifest,
     validate_capabilities,
@@ -387,3 +390,108 @@ class TestSideEffectFreeGeneration:
         payload = json.loads(ANSI_ESCAPE_RE.sub("", result.stdout))
         assert payload["manifest_version"] == CAPABILITIES_MANIFEST_VERSION
         assert payload["cli"]["version"] == __version__
+
+
+# ---------------------------------------------------------------------------
+# Parameter type projection
+# ---------------------------------------------------------------------------
+
+
+class _Color(StrEnum):
+    RED = "red"
+    DARK_BLUE = "dark-blue"
+
+
+def _sample_command() -> Any:
+    """A Click command with one parameter of every type shape the manifest maps.
+
+    The real CLI does not use every shape (Literal choices, ``list[int]``,
+    file handles, ranged numbers), so the projection is pinned here directly.
+    """
+    sample = typer.Typer()
+
+    @sample.command()
+    def sample_command(
+        name: Annotated[str, typer.Argument()],
+        color: Annotated[_Color, typer.Option()] = _Color.RED,
+        mode: Annotated[Literal["fast", "safe"], typer.Option()] = "safe",
+        colors: Annotated[list[_Color] | None, typer.Option()] = None,
+        tags: Annotated[list[str] | None, typer.Option()] = None,
+        counts: Annotated[list[int] | None, typer.Option()] = None,
+        limit: Annotated[int, typer.Option(min=1, max=10)] = 5,
+        ratio: Annotated[float | None, typer.Option()] = None,
+        verbose: Annotated[bool, typer.Option()] = False,
+        source: Annotated[Path | None, typer.Option()] = None,
+        log: Annotated[typer.FileText | None, typer.Option()] = None,
+    ) -> None:
+        del name, color, mode, colors, tags, counts, limit, ratio, verbose, source, log
+
+    @sample.command()
+    def other() -> None:
+        pass
+
+    group = typer.main.get_command(sample)
+    assert isinstance(group, typer.core.TyperGroup)
+    return group.commands["sample-command"]
+
+
+class TestParameterTypeProjection:
+    """The manifest's ``type``/``choices`` come from plain strings, not framework types."""
+
+    def _by_name(self) -> dict[str, dict[str, Any]]:
+        arguments, options = _project_command(_sample_command())
+        return {item["name"]: item for item in (*arguments, *options)}
+
+    def test_enum_choices_are_the_values_users_type(self) -> None:
+        by_name = self._by_name()
+        assert (by_name["color"]["type"], by_name["color"]["choices"]) == (
+            "enum",
+            ["red", "dark-blue"],
+        )
+        assert by_name["color"]["default"] == "red"
+        assert (by_name["mode"]["type"], by_name["mode"]["choices"]) == ("enum", ["fast", "safe"])
+
+    def test_repeatable_options_report_their_element_type(self) -> None:
+        by_name = self._by_name()
+        assert by_name["colors"]["repeatable"] is True
+        assert (by_name["colors"]["type"], by_name["colors"]["choices"]) == (
+            "enum",
+            ["red", "dark-blue"],
+        )
+        assert (by_name["tags"]["type"], by_name["tags"]["repeatable"]) == ("string", True)
+        assert (by_name["counts"]["type"], by_name["counts"]["repeatable"]) == ("integer", True)
+
+    def test_scalar_types_are_mapped(self) -> None:
+        by_name = self._by_name()
+        assert {name: by_name[name]["type"] for name in by_name} == {
+            "name": "string",
+            "color": "enum",
+            "mode": "enum",
+            "colors": "enum",
+            "tags": "string",
+            "counts": "integer",
+            "limit": "integer",
+            "ratio": "number",
+            "verbose": "boolean",
+            "source": "path",
+            "log": "path",
+        }
+        assert all(
+            by_name[name]["choices"] == [] for name in by_name if by_name[name]["type"] != "enum"
+        )
+
+    def test_plain_click_parameter_types_are_still_projected(self) -> None:
+        # A plain Click parameter has no ``type_descriptor``; its Click type is used.
+        class _ClickChoice:
+            name = "choice"
+            choices = ("a", "b")
+
+        class _ClickInt:
+            name = "integer"
+
+        choice_param = type("P", (), {"type": _ClickChoice()})()
+        int_param = type("P", (), {"type": _ClickInt()})()
+        untyped_param = type("P", (), {})()
+        assert _param_type(choice_param) == ("enum", ["a", "b"])
+        assert _param_type(int_param) == ("integer", [])
+        assert _param_type(untyped_param) == ("string", [])
