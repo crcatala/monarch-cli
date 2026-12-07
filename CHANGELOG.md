@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Development tools moved from the published `dev` extra to a PEP 735
+  `[dependency-groups]` `dev` group, so the package no longer advertises a
+  `monarch-cli[dev]` extra. `uv sync` (and `make setup`) installs the group by
+  default.
+
 ## [0.2.1] - 2026-09-21
 
 ### Added

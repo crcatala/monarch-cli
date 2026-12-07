@@ -5,7 +5,7 @@ SMOKE_PYTHON ?= 3.13
 
 # Setup development environment (run once after cloning)
 setup:
-	uv sync --all-extras
+	uv sync
 
 # Run all verification steps
 verify: format-check lint typecheck test
