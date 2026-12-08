@@ -71,7 +71,7 @@ def resolve_monarch_executable(python_executable: str | None = None) -> str:
         raise InstalledCLINotFoundError(
             "The installed 'monarch' console script was not found at "
             f"{candidate}. Install the project into the active environment "
-            "(e.g. `uv sync --all-extras`) and run the suite with that "
+            "(e.g. `uv sync`) and run the suite with that "
             "environment's Python so the entry point exists. Do not fall back "
             "to a globally installed CLI or Typer CliRunner."
         )
